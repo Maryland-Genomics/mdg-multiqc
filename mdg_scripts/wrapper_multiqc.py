@@ -163,8 +163,8 @@ def main(args: argparse.Namespace) -> None:
     config_file = MultiQC_Config_Generator.get_config_path(outdir, project)
     if not args.noregen:
         outdir.mkdir(parents=True, exist_ok=True)
-        MDG_Run_Parser.parse(run_path, project, platform_name, folders, outdir)
-        config_file = MultiQC_Config_Generator.generate_config(run_path, project, platform_name, folders, outdir)
+        parsed = MDG_Run_Parser.parse(run_path, project, platform_name, folders, outdir)
+        config_file = MultiQC_Config_Generator.generate_config(project, platform_name, parsed, outdir)
 
     if not args.nomultiqc:
         run_multiqc(search_dirs, config_file, outdir, project)

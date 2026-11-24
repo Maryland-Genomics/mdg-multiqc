@@ -4,9 +4,10 @@ import logging
 import re
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import pandas as pd
 import yaml
@@ -25,6 +26,23 @@ FieldValue = str | int | float
 # get_field() strips tabs and line breaks from values, so no quoting is needed.
 TSV_ARGS: dict[str, Any] = {"sep": "\t", "quoting": csv.QUOTE_NONE}
 
+# Tables parse() writes; MultiQC_Config_Generator points report sections at these names
+SEQUENCING_INFO_FILE = "sequencing_info.tsv"
+SAMPLE_INFO_FILE = "runinfo_clean.tsv"
+WORK_ORDER_FILE = "work_order_info.tsv"
+FLOWCELL_METRICS_FILE = "summary_clean.csv"
+ILLUMINA_READ_STATS_FILE = "trimming.logs_clean.csv"
+POLYMERASE_STATS_FILE = "pf_polymerase_read_stats.csv"
+HIFI_STATS_FILE = "hifi_stats.csv"
+ALL_TOPHITS_FILE = "all_tophits.csv"
+
+
+def tophits_table_suffix(n: int) -> str:
+    """
+    End of the n-th top species table's file name, {specimen}_tophits_{n}.csv
+    """
+    return f"_tophits_{n}.csv"
+
 
 @dataclass(frozen=True)
 class PlotImage:
@@ -35,6 +53,28 @@ class PlotImage:
     source: Path
     # Name of the copy in the data folder's images/ folder
     file_name: str
+
+
+@dataclass
+class ParseResult:
+    """
+    What parse() wrote that varies from run to run, for MultiQC_Config_Generator to build
+    report sections from
+    """
+
+    # Specimen name of each top species table, in table number order
+    tophits_specimens: list[str] = field(default_factory=list)
+    # Plot images copied into the data folders, in report order
+    plots: list[PlotImage] = field(default_factory=list)
+    # Whether Iso-Seq reports were copied for any cell
+    isoseq: bool = False
+    # Tool versions read from the run's files: software name -> versions, in the order found
+    software_versions: dict[str, list[str]] = field(default_factory=dict)
+
+    def add_software_version(self, software: str, version: str) -> None:
+        versions = self.software_versions.setdefault(software, [])
+        if version not in versions:
+            versions.append(version)
 
 
 @dataclass(frozen=True)
@@ -56,19 +96,23 @@ class Platform:
     module_search_dirs: Callable[[Path, str, str], list[Path]]
     tophits_dirs: Callable[[Path, str, str], list[Path]]
     tophits_row_id: Callable[[Path, str, str], str]
-    plot_images: Callable[[Path, Runinfo, str, list[str]], list[PlotImage]]
     write_read_stats: Callable[[Path, Path, str], None]
-    # Files covering the whole run, and files for one folder
-    copy_run_files: Callable[[Path, Runinfo, Path, str, list[str]], None]
-    copy_folder_files: Callable[[Path, Runinfo, Path, str, str], None]
-    software_versions: dict[str, str]
+    # Files covering the whole run, and files for one folder. Copied plots and Iso-Seq
+    # reports are recorded in the ParseResult.
+    copy_run_files: Callable[[Path, Runinfo, Path, str, ParseResult], None]
+    copy_folder_files: Callable[[Path, Runinfo, Path, str, str, ParseResult], None]
+    # Versions of tools that don't record theirs in any file the scripts read. Update these
+    # when the tool is upgraded.
+    fixed_software_versions: dict[str, str]
 
 
-def parse(run_path: Path, project: str, platform_name: str, folders: list[str], outdir: Path) -> None:
+def parse(run_path: Path, project: str, platform_name: str, folders: list[str], outdir: Path) -> ParseResult:
     """
     Generate the parsed data files MultiQC reads. Files covering the whole run go to
     {outdir}/run_data, and files specific to one folder go to {outdir}/{folder}_data.
+    Returns what was written, for MultiQC_Config_Generator.generate_config().
     """
+    result = ParseResult()
     platform = PLATFORMS[platform_name]
     runinfo = load_runinfo(run_path)
     columns = load_column_config()
@@ -81,17 +125,16 @@ def parse(run_path: Path, project: str, platform_name: str, folders: list[str], 
     write_sample_info(runinfo, project, platform, data_dir, columns["sample_info"][platform_name])
     write_sequencing_info(runinfo, platform, data_dir, columns["sequencing_info"][platform_name])
     platform.write_read_stats(run_path, data_dir, project)
-    platform.copy_run_files(run_path, runinfo, data_dir, project, folders)
+    platform.copy_run_files(run_path, runinfo, data_dir, project, result)
     tidy_tables(data_dir)
 
-    # Tophits numbering continues across folders so report section ids stay unique
-    tophits_count = 0
     for folder in folders:
         data_dir = get_folder_data_dir(outdir, folder)
         reset_dir(data_dir)
-        tophits_count = write_megablast_qc(run_path, runinfo, platform, data_dir, project, folder, tophits_count)
-        platform.copy_folder_files(run_path, runinfo, data_dir, project, folder)
+        write_megablast_qc(run_path, runinfo, platform, data_dir, project, folder, result)
+        platform.copy_folder_files(run_path, runinfo, data_dir, project, folder, result)
         tidy_tables(data_dir)
+    return result
 
 
 def get_run_data_dir(outdir: Path) -> Path:
@@ -221,7 +264,7 @@ def write_sequencing_info(runinfo: Runinfo, platform: Platform, data_dir: Path, 
     context = {"_platform": platform.display_name}
     row = {column: quote_text(get_field(runinfo["run"], field, column, context)) for column, field in columns.items()}
     df = pd.DataFrame([row], columns=list(columns))
-    df.to_csv(data_dir / "sequencing_info.tsv", index=False, **TSV_ARGS)
+    df.to_csv(data_dir / SEQUENCING_INFO_FILE, index=False, **TSV_ARGS)
 
 
 def write_sample_info(
@@ -244,7 +287,7 @@ def write_sample_info(
             )
 
     df = pd.DataFrame(rows, columns=list(columns))
-    df.to_csv(data_dir / "runinfo_clean.tsv", **TSV_ARGS)
+    df.to_csv(data_dir / SAMPLE_INFO_FILE, **TSV_ARGS)
 
 
 def write_work_order_info(runinfo: Runinfo, project: str, data_dir: Path, columns: dict[str, Any]) -> None:
@@ -261,7 +304,7 @@ def write_work_order_info(runinfo: Runinfo, project: str, data_dir: Path, column
 
     df = pd.DataFrame(rows, columns=list(columns)).drop_duplicates()
     df["Sample Count"] = len(get_project_libraries(runinfo, project, include_controls=True))
-    df.to_csv(data_dir / "work_order_info.tsv", index=False, **TSV_ARGS)
+    df.to_csv(data_dir / WORK_ORDER_FILE, index=False, **TSV_ARGS)
 
 
 # Columns of all_tophits.csv, in order
@@ -330,38 +373,37 @@ def write_megablast_qc(
     data_dir: Path,
     project: str,
     folder: str,
-    tophits_count: int = 0,
-) -> int:
+    result: ParseResult,
+) -> None:
     """
     Writes the MegaBlast QC tables for one folder: all_tophits.csv with one row per topHits file,
-    and {specimen}_tophits_{n}.csv with each file's top species. tophits_count is the number of
-    topHits files already written by earlier calls; the updated count is returned so numbering
-    stays unique across folders. Row n of the combined all_tophits.csv tables matches
-    {specimen}_tophits_{n}.csv.
+    and {specimen}_tophits_{n}.csv with each file's top species. Numbering continues from earlier
+    folders (result.tophits_specimens), so report section ids stay unique and row n of the
+    combined all_tophits.csv tables matches {specimen}_tophits_{n}.csv.
     """
     tophits_files = find_tophits_files(run_path, platform, project, folder)
     if not tophits_files:
         log.warning("No MegaBlast topHits files found for %s; MegaBlast QC is left out for it", folder)
-        return tophits_count
+        return
 
-    start_count = tophits_count
+    start_count = len(result.tophits_specimens)
     rows = []
     for tophits_file in tophits_files:
         # Each file is fully parsed before anything is written, so a bad file can't leave
         # a row without its top species table (which would shift every later table's number)
         row, top_species = parse_tophits_file(tophits_file, runinfo, platform)
         # Specimen names come from the LIMS, so keep only filename-safe characters
-        safe_name = re.sub(r"[^\w.-]", "_", str(row["Specimen Name"]))
-        top_species.to_csv(data_dir / f"{safe_name}_tophits_{tophits_count}.csv", index=True)
+        specimen_name = str(row["Specimen Name"])
+        safe_name = re.sub(r"[^\w.-]", "_", specimen_name)
+        top_species.to_csv(data_dir / f"{safe_name}{tophits_table_suffix(len(result.tophits_specimens))}", index=True)
         rows.append(row)
-        tophits_count += 1
+        result.tophits_specimens.append(specimen_name)
 
     # Row numbers continue from earlier folders: MultiQC merges every all_tophits.csv into one
     # table keyed on this column, so repeats would overwrite rows.
     df = pd.DataFrame(rows, columns=MEGABLAST_COLUMNS)
     df.index = pd.RangeIndex(start_count + 1, start_count + 1 + len(df))
-    df.to_csv(data_dir / "all_tophits.csv", index=True, index_label="No.")
-    return tophits_count
+    df.to_csv(data_dir / ALL_TOPHITS_FILE, index=True, index_label="No.")
 
 
 def parse_tophits_file(
@@ -517,6 +559,8 @@ def illumina_module_search_dirs(run_path: Path, project: str, folder: str) -> li
 
 
 def illumina_tophits_dirs(run_path: Path, project: str, folder: str) -> list[Path]:
+    # topHits files are only written to QC/, not QA/ (which find_unaligned_folders checks),
+    # and not every project has them
     qc_dir = run_path / folder / "QC" / f"Project_{project}"
     if not qc_dir.is_dir():
         return []
@@ -548,20 +592,6 @@ def find_lane_images(images_in_dir: list[str], lane: str) -> dict[str, str]:
     }
 
 
-def illumina_plot_images(run_path: Path, runinfo: Runinfo, project: str, folders: list[str]) -> list[PlotImage]:
-    """
-    The run plots found for this project's lanes
-    """
-    image_dir = run_path / "PA_Logs" / "images"
-    images_in_dir = [image.name for image in image_dir.iterdir()]
-    plots = []
-    for lane in get_lanes(runinfo, project):
-        for suffix, image in find_lane_images(images_in_dir, lane).items():
-            section_part, title = ILLUMINA_PLOTS[suffix]
-            plots.append(PlotImage(f"lane_{lane}_{section_part}", f"{title} (Lane {lane})", image_dir / image, image))
-    return plots
-
-
 def write_illumina_read_stats(run_path: Path, data_dir: Path, project: str) -> None:
     """
     Writes this project's rows of PA_Logs/trimming.logs.csv, with readable column names
@@ -574,7 +604,7 @@ def write_illumina_read_stats(run_path: Path, data_dir: Path, project: str) -> N
     if df.empty:
         log.warning("No read stats rows for project %s in %s", project, trimming_logs)
     df = df.rename(columns=TRIMMING_LOG_COLUMNS)
-    df.to_csv(data_dir / "trimming.logs_clean.csv")
+    df.to_csv(data_dir / ILLUMINA_READ_STATS_FILE)
 
 
 # Readable names for trimming.logs.csv columns
@@ -605,17 +635,30 @@ def write_flowcell_metrics(run_path: Path, data_dir: Path) -> None:
         raise ValueError(f"No blank line ending the run metrics block in {summary_csv}")
     if blank_index <= 2:
         raise ValueError(f"No run metrics before the first blank line in {summary_csv}")
-    with open(data_dir / "summary_clean.csv", "w", encoding="utf-8", newline="") as fout:
+    with open(data_dir / FLOWCELL_METRICS_FILE, "w", encoding="utf-8", newline="") as fout:
         writer = csv.writer(fout, lineterminator="\n")
         for row in csv.reader(lines[2:blank_index]):
             writer.writerow("" if cell == "nan" else cell for cell in row)
 
 
-def copy_illumina_run_files(run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, folders: list[str]) -> None:
+def copy_illumina_run_files(
+    run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, result: ParseResult
+) -> None:
     """
     Copies the run plots for this project's lanes and writes the flow cell metrics table
     """
+    copy_illumina_plots(run_path, runinfo, data_dir, project, result)
+    write_flowcell_metrics(run_path, data_dir)
+
+
+def copy_illumina_plots(run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, result: ParseResult) -> None:
+    """
+    Copies the run plots for this project's lanes
+    """
     image_dir = run_path / "PA_Logs" / "images"
+    if not image_dir.is_dir():
+        log.warning("Plot folder %s not found; no sequencing plots for this run", image_dir)
+        return
     images_in_dir = [image.name for image in image_dir.iterdir()]
     (data_dir / "images").mkdir(exist_ok=True)
     for lane in get_lanes(runinfo, project):
@@ -623,17 +666,58 @@ def copy_illumina_run_files(run_path: Path, runinfo: Runinfo, data_dir: Path, pr
         missing = [suffix for suffix in ILLUMINA_PLOTS if suffix not in lane_images]
         if missing:
             log.warning("Lane %s plots not found in %s: %s", lane, image_dir, ", ".join(missing))
-        for image in lane_images.values():
+        for suffix, image in lane_images.items():
             shutil.copy(image_dir / image, data_dir / "images")
-    write_flowcell_metrics(run_path, data_dir)
+            section_part, title = ILLUMINA_PLOTS[suffix]
+            result.plots.append(
+                PlotImage(f"lane_{lane}_{section_part}", f"{title} (Lane {lane})", image_dir / image, image)
+            )
 
 
-def copy_illumina_folder_files(run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, folder: str) -> None:
+def copy_illumina_folder_files(
+    run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, folder: str, result: ParseResult
+) -> None:
     """
     Copies the tool output MultiQC modules read for one Unaligned folder
     """
     copy_trimming_logs(run_path, data_dir, folder)
     copy_bcl2fastq_stats(run_path, data_dir, folder)
+    bcl2fastq_version = find_bcl2fastq_version(run_path, folder)
+    if bcl2fastq_version:
+        result.add_software_version("bcl2fastq", bcl2fastq_version)
+
+
+# Version line near the top of a bcl2fastq log, e.g. "bcl2fastq v2.20.0.422"
+BCL2FASTQ_VERSION_LINE = re.compile(r"^bcl2fastq v(\S+)")
+# Only this many lines are read looking for it; the logs can be very long
+BCL2FASTQ_VERSION_SEARCH_LINES = 200
+
+
+def find_bcl2fastq_version(run_path: Path, folder: str) -> str | None:
+    """
+    The bcl2fastq version from the latest successful demultiplexing log for one Unaligned folder,
+    PA_Logs/bcl-{version}_{folder}.{YYYYMMDD_HHMM}.log with a .success file next to it.
+    Returns None (with a warning) if there is no such log.
+    """
+    log_name = re.compile(rf"^bcl-[^_]+_{re.escape(folder)}\.(\d{{8}}_\d{{4}})\.log$")
+    successful_logs = sorted(
+        (match[1], bcl_log)
+        for bcl_log in (run_path / "PA_Logs").iterdir()
+        if (match := log_name.match(bcl_log.name)) and bcl_log.with_name(f"{bcl_log.name}.success").is_file()
+    )
+    if not successful_logs:
+        log.warning(
+            "No successful bcl2fastq log for %s in %s; its bcl2fastq version is left out", folder, run_path / "PA_Logs"
+        )
+        return None
+    bcl_log = successful_logs[-1][1]
+    with open(bcl_log, encoding="utf-8", errors="replace") as fin:
+        for line_no, line in enumerate(fin):
+            if line_no >= BCL2FASTQ_VERSION_SEARCH_LINES:
+                break
+            if match := BCL2FASTQ_VERSION_LINE.match(line):
+                return match[1]
+    raise ValueError(f"No 'bcl2fastq v<version>' line in the first {BCL2FASTQ_VERSION_SEARCH_LINES} lines of {bcl_log}")
 
 
 def copy_trimming_logs(run_path: Path, data_dir: Path, folder: str) -> None:
@@ -736,23 +820,6 @@ PACBIO_PLOTS = {
 }
 
 
-def pacbio_plot_images(run_path: Path, runinfo: Runinfo, project: str, cells: list[str]) -> list[PlotImage]:
-    """
-    Every expected plot for each cell. Copies are prefixed with the cell name so MultiQC can
-    tell cells apart.
-    """
-    return [
-        PlotImage(
-            f"{section_part}_{cell}",
-            f"{title} ({cell})",
-            run_path / cell / "Filter" / "dataset-reports" / "reports" / image,
-            f"{cell}_{image}",
-        )
-        for cell in cells
-        for image, (section_part, title) in PACBIO_PLOTS.items()
-    ]
-
-
 def write_pacbio_read_stats(run_path: Path, data_dir: Path, project: str) -> None:
     """
     Writes the polymerase and HiFi read stats tables from PA_Logs/run_stats.csv, which has a
@@ -771,8 +838,8 @@ def write_pacbio_read_stats(run_path: Path, data_dir: Path, project: str) -> Non
     require_project_column(hifi_df, run_stats, "HiFi Stats")
 
     for df, name, out_file in (
-        (pf_df, "polymerase read stats", "pf_polymerase_read_stats.csv"),
-        (hifi_df, "HiFi stats", "hifi_stats.csv"),
+        (pf_df, "polymerase read stats", POLYMERASE_STATS_FILE),
+        (hifi_df, "HiFi stats", HIFI_STATS_FILE),
     ):
         df = df[df["Project"] == project]
         if df.empty:
@@ -780,21 +847,76 @@ def write_pacbio_read_stats(run_path: Path, data_dir: Path, project: str) -> Non
         df.to_csv(data_dir / out_file)
 
 
-def copy_pacbio_run_files(run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, cells: list[str]) -> None:
+def copy_pacbio_run_files(run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, result: ParseResult) -> None:
     """
     PacBio has no run-wide files beyond the read stats; plots are per cell
     """
 
 
-def copy_pacbio_folder_files(run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, cell: str) -> None:
+def copy_pacbio_folder_files(
+    run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, cell: str, result: ParseResult
+) -> None:
     """
     Copies one cell's plots and Iso-Seq reports
     """
-    copy_pacbio_plots(run_path, runinfo, data_dir, project, cell)
-    copy_isoseq_reports(run_path, data_dir, cell)
+    copy_pacbio_plots(run_path, data_dir, cell, result)
+    if copy_isoseq_reports(run_path, data_dir, cell):
+        result.isoseq = True
+    record_pacbio_versions(run_path, cell, result)
 
 
-def copy_pacbio_plots(run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, cell: str) -> None:
+# A cell's run metadata, e.g. metadata/m84050_260622_153125_s1.metadata.xml (not the
+# *_basic_preview_4hr.metadata.xml written partway through the run)
+PACBIO_METADATA_XML = re.compile(r"^m\d+_\d+_\d+_s\d+\.metadata\.xml$")
+# VersionInfo names in the metadata -> software name in the report. Every cell has the required
+# ones; ccs and lima are listed when the cell's metadata has them.
+PACBIO_REQUIRED_VERSIONS = {"smrtlink": "SMRT Link", "ics": "ICS", "chemistry": "Chemistry Bundle"}
+PACBIO_OPTIONAL_VERSIONS = {"ccs": "ccs", "lima": "lima"}
+
+
+def record_pacbio_versions(run_path: Path, cell: str, result: ParseResult) -> None:
+    """
+    Reads SMRT Link, instrument and tool versions from one cell's metadata.xml
+    """
+    metadata_dir = run_path / cell / "metadata"
+    metadata_files = (
+        sorted(path for path in metadata_dir.iterdir() if PACBIO_METADATA_XML.match(path.name))
+        if metadata_dir.is_dir()
+        else []
+    )
+    if not metadata_files:
+        log.warning("No run metadata.xml in %s; PacBio software versions are left out for cell %s", metadata_dir, cell)
+        return
+    if len(metadata_files) > 1:
+        names = ", ".join(path.name for path in metadata_files)
+        raise ValueError(f"Expected one run metadata.xml in {metadata_dir}, found {names}")
+    metadata_xml = metadata_files[0]
+    try:
+        root = ElementTree.parse(metadata_xml).getroot()
+    except ElementTree.ParseError as e:
+        raise ValueError(f"Could not parse {metadata_xml}: {e}") from None
+
+    # Tags are namespaced, e.g. {http://pacificbiosciences.com/...}VersionInfo
+    found = {
+        element.get("Name"): element.get("Version", "")
+        for element in root.iter()
+        if element.tag.rsplit("}", 1)[-1] == "VersionInfo"
+    }
+    for name in PACBIO_REQUIRED_VERSIONS:
+        if name not in found:
+            raise ValueError(f"No '{name}' VersionInfo in {metadata_xml}")
+    for name, software in {**PACBIO_REQUIRED_VERSIONS, **PACBIO_OPTIONAL_VERSIONS}.items():
+        if name not in found:
+            continue
+        # Either just the version ("26.1.0.284828") or the tool's banner ("ccs 26.1.0 (commit v26.1.0) Using: ...")
+        words = found[name].split()
+        version = words[1] if len(words) > 1 and words[0] == name else words[0] if words else ""
+        if not version:
+            raise ValueError(f"Empty '{name}' version in {metadata_xml}")
+        result.add_software_version(software, version)
+
+
+def copy_pacbio_plots(run_path: Path, data_dir: Path, cell: str, result: ParseResult) -> None:
     """
     Copies one cell's plots, prefixed with the cell name so MultiQC can tell cells apart
     """
@@ -804,27 +926,34 @@ def copy_pacbio_plots(run_path: Path, runinfo: Runinfo, data_dir: Path, project:
         return
     (data_dir / "images").mkdir(exist_ok=True)
     missing = []
-    for plot in pacbio_plot_images(run_path, runinfo, project, [cell]):
-        if plot.source.is_file():
-            shutil.copy(plot.source, data_dir / "images" / plot.file_name)
-        else:
-            missing.append(plot.source.name)
+    for image, (section_part, title) in PACBIO_PLOTS.items():
+        source = image_dir / image
+        if not source.is_file():
+            missing.append(image)
+            continue
+        plot = PlotImage(f"{section_part}_{cell}", f"{title} ({cell})", source, f"{cell}_{image}")
+        shutil.copy(source, data_dir / "images" / plot.file_name)
+        result.plots.append(plot)
     if missing:
         log.warning("Cell %s plots not found in %s: %s", cell, image_dir, ", ".join(missing))
 
 
-def copy_isoseq_reports(run_path: Path, data_dir: Path, cell: str) -> None:
+def copy_isoseq_reports(run_path: Path, data_dir: Path, cell: str) -> bool:
     """
-    Copies one cell's Iso-Seq reports, if Iso-Seq was run on it
+    Copies one cell's Iso-Seq reports, if Iso-Seq was run on it. Returns whether any were copied.
     """
     report_dir = run_path / cell / "hifi_reads" / "read_seg_iso_seq" / "cromwell_out" / "outputs"
     if not report_dir.is_dir():
         log.info("No Iso-Seq outputs for cell %s", cell)
-        return
+        return False
+    reports = [report for report in report_dir.iterdir() if report.suffix in (".csv", ".json")]
+    if not reports:
+        log.warning("No Iso-Seq reports (*.csv, *.json) in %s; Iso-Seq is left out for cell %s", report_dir, cell)
+        return False
     (data_dir / "isoseq").mkdir(exist_ok=True)
-    for report in report_dir.iterdir():
-        if report.suffix in (".csv", ".json"):
-            shutil.copy(report, data_dir / "isoseq")
+    for report in reports:
+        shutil.copy(report, data_dir / "isoseq")
+    return True
 
 
 PLATFORMS = {
@@ -838,11 +967,11 @@ PLATFORMS = {
         module_search_dirs=illumina_module_search_dirs,
         tophits_dirs=illumina_tophits_dirs,
         tophits_row_id=illumina_tophits_row_id,
-        plot_images=illumina_plot_images,
         write_read_stats=write_illumina_read_stats,
         copy_run_files=copy_illumina_run_files,
         copy_folder_files=copy_illumina_folder_files,
-        software_versions={"Trimmomatic": "0.33", "bcl2fastq": "2.20.0.422"},
+        # Trimmomatic's logs don't include its version
+        fixed_software_versions={"Trimmomatic": "0.33"},
     ),
     "pacbio": Platform(
         display_name="PacBio",
@@ -854,10 +983,9 @@ PLATFORMS = {
         module_search_dirs=lambda run_path, project, cell: [],
         tophits_dirs=pacbio_tophits_dirs,
         tophits_row_id=pacbio_tophits_row_id,
-        plot_images=pacbio_plot_images,
         write_read_stats=write_pacbio_read_stats,
         copy_run_files=copy_pacbio_run_files,
         copy_folder_files=copy_pacbio_folder_files,
-        software_versions={},
+        fixed_software_versions={},
     ),
 }
