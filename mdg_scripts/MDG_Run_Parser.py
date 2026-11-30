@@ -32,9 +32,9 @@ SAMPLE_INFO_FILE = "runinfo_clean.tsv"
 WORK_ORDER_FILE = "work_order_info.tsv"
 FLOWCELL_METRICS_FILE = "summary_clean.csv"
 ILLUMINA_READ_STATS_FILE = "trimming.logs_clean.csv"
-POLYMERASE_STATS_FILE = "pf_polymerase_read_stats.csv"
-HIFI_STATS_FILE = "hifi_stats.csv"
-ALL_TOPHITS_FILE = "all_tophits.csv"
+POLYMERASE_STATS_FILE = "pf_polymerase_read_stats.tsv"
+HIFI_STATS_FILE = "hifi_stats.tsv"
+ALL_TOPHITS_FILE = "all_tophits.tsv"
 
 
 def tophits_table_suffix(n: int) -> str:
@@ -307,7 +307,7 @@ def write_work_order_info(runinfo: Runinfo, project: str, data_dir: Path, column
     df.to_csv(data_dir / WORK_ORDER_FILE, index=False, **TSV_ARGS)
 
 
-# Columns of all_tophits.csv, in order
+# Columns of all_tophits.tsv, in order
 MEGABLAST_COLUMNS = [
     "ID",
     "Specimen Name",
@@ -326,7 +326,7 @@ MEGABLAST_COLUMNS = [
     "Other Species Hits Percent",
 ]
 
-# topHits.txt lines shaped "Label:<tab><count>(<percent>%)", and the all_tophits.csv column they fill.
+# topHits.txt lines shaped "Label:<tab><count>(<percent>%)", and the all_tophits.tsv column they fill.
 # The percent goes in the column of the same name plus " Percent".
 TOPHITS_COUNT_LINES = {
     "Total reads with hits": "Total Reads With Hits",
@@ -376,14 +376,23 @@ def write_megablast_qc(
     result: ParseResult,
 ) -> None:
     """
-    Writes the MegaBlast QC tables for one folder: all_tophits.csv with one row per topHits file,
+    Writes the MegaBlast QC tables for one folder: all_tophits.tsv with one row per topHits file,
     and {specimen}_tophits_{n}.csv with each file's top species. Numbering continues from earlier
     folders (result.tophits_specimens), so report section ids stay unique and row n of the
-    combined all_tophits.csv tables matches {specimen}_tophits_{n}.csv.
+    combined all_tophits.tsv tables matches {specimen}_tophits_{n}.csv.
     """
     tophits_files = find_tophits_files(run_path, platform, project, folder)
+
+    # A PacBio cell can hold several projects, and its QC folder has every project's topHits files
+    project_libraries = get_project_libraries(runinfo, project, include_controls=True)
+    other_projects = [f for f in tophits_files if tophits_library_id(f) not in project_libraries]
+    if other_projects:
+        log.info(
+            "Skipping %d topHits files in %s from libraries outside project %s", len(other_projects), folder, project
+        )
+        tophits_files = [f for f in tophits_files if f not in other_projects]
     if not tophits_files:
-        log.warning("No MegaBlast topHits files found for %s; MegaBlast QC is left out for it", folder)
+        log.warning("No MegaBlast topHits files for project %s in %s; MegaBlast QC is left out for it", project, folder)
         return
 
     start_count = len(result.tophits_specimens)
@@ -399,27 +408,48 @@ def write_megablast_qc(
         rows.append(row)
         result.tophits_specimens.append(specimen_name)
 
-    # Row numbers continue from earlier folders: MultiQC merges every all_tophits.csv into one
+    # Row numbers continue from earlier folders: MultiQC merges every all_tophits.tsv into one
     # table keyed on this column, so repeats would overwrite rows.
     df = pd.DataFrame(rows, columns=MEGABLAST_COLUMNS)
     df.index = pd.RangeIndex(start_count + 1, start_count + 1 + len(df))
-    df.to_csv(data_dir / ALL_TOPHITS_FILE, index=True, index_label="No.")
+    # Text from runinfo.json and file names is quoted so MultiQC keeps it as text: unquoted,
+    # a specimen name like "15_03670" is read as the number 1503670 (float() accepts "_")
+    for column in ("ID", "Specimen Name", "Expected Species"):
+        df[column] = df[column].map(quote_text)
+    df.to_csv(data_dir / ALL_TOPHITS_FILE, index=True, index_label="No.", **TSV_ARGS)
+
+
+def read_tophits_header(tophits_file: Path, lines: list[str]) -> re.Match[str]:
+    """
+    Match the "QC Report (...) for:run:library:lane|cell:unit:..." first line of a topHits.txt
+    """
+    header = TOPHITS_HEADER.match(lines[0]) if lines else None
+    if header is None:
+        raise tophits_format_error(
+            tophits_file, "first line is not a 'QC Report (...) for:run:library:lane|cell:...' header"
+        )
+    return header
+
+
+def tophits_library_id(tophits_file: Path) -> str:
+    """
+    Library ID from a topHits.txt header, read without parsing the rest of the file
+    """
+    with open(tophits_file, encoding="utf-8") as fin:
+        first_line = fin.readline().rstrip("\n")
+    return read_tophits_header(tophits_file, [first_line])["library"]
 
 
 def parse_tophits_file(
     tophits_file: Path, runinfo: Runinfo, platform: Platform
 ) -> tuple[dict[str, FieldValue], pd.DataFrame]:
     """
-    Parse one MegaBlast topHits.txt. Returns its all_tophits.csv row and its top species table.
+    Parse one MegaBlast topHits.txt. Returns its all_tophits.tsv row and its top species table.
     Specimen Name and Expected Species come from the library's runinfo.json entry.
     """
     lines = tophits_file.read_text(encoding="utf-8").splitlines()
 
-    header = TOPHITS_HEADER.match(lines[0]) if lines else None
-    if header is None:
-        raise tophits_format_error(
-            tophits_file, "first line is not a 'QC Report (...) for:run:library:lane|cell:...' header"
-        )
+    header = read_tophits_header(tophits_file, lines)
     library_id = header["library"]
     if library_id not in runinfo["libraries"]:
         raise KeyError(f"Library '{library_id}' from {tophits_file} is not in runinfo.json")
@@ -437,8 +467,8 @@ def parse_tophits_file(
         raise tophits_format_error(tophits_file, f"'Total_reads:' is not a number: {total_reads!r}")
     row: dict[str, FieldValue] = {
         "ID": platform.tophits_row_id(tophits_file, library_id, header["unit"]),
-        "Specimen Name": get_field(library, "sample.specimen_name", "Specimen Name"),
-        "Expected Species": get_field(library, "species", "Expected Species"),
+        "Specimen Name": get_field(library, "specimen.specimen_name", "Specimen Name"),
+        "Expected Species": get_field(library, "specimen.species", "Expected Species"),
         "Contamination Status": value("Contamination status"),
         "Total Reads": total_reads,
     }
@@ -841,10 +871,15 @@ def write_pacbio_read_stats(run_path: Path, data_dir: Path, project: str) -> Non
         (pf_df, "polymerase read stats", POLYMERASE_STATS_FILE),
         (hifi_df, "HiFi stats", HIFI_STATS_FILE),
     ):
-        df = df[df["Project"] == project]
+        # A cell holding several projects lists them all, e.g. "SBSOM;XSTAT"; the report shows only its own
+        df = df[df["Project"].fillna("").apply(lambda cell: project in (p.strip() for p in cell.split(";")))].assign(
+            Project=project
+        )
         if df.empty:
             log.warning("No %s rows for project %s in %s", name, project, run_stats)
-        df.to_csv(data_dir / out_file)
+        # Plate is a label, quoted so MultiQC doesn't color it as a number (like Lane in Sample Information)
+        df["Plate"] = df["Plate"].map(quote_text)
+        df.to_csv(data_dir / out_file, **TSV_ARGS)
 
 
 def copy_pacbio_run_files(run_path: Path, runinfo: Runinfo, data_dir: Path, project: str, result: ParseResult) -> None:

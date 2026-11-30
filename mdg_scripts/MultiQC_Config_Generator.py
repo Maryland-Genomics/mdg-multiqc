@@ -86,7 +86,14 @@ FIXED_SECTIONS = [
         file_format="tsv",
     ),
     Section("read_stats", "Read Stats", "sequencing_results", fn=MDG_Run_Parser.ILLUMINA_READ_STATS_FILE),
-    Section("megablast_qc", "MegaBlast QC", "megablast_qc_parent", "MegaBlast QC", fn=MDG_Run_Parser.ALL_TOPHITS_FILE),
+    Section(
+        "megablast_qc",
+        "MegaBlast QC",
+        "megablast_qc_parent",
+        "MegaBlast QC",
+        fn=MDG_Run_Parser.ALL_TOPHITS_FILE,
+        file_format="tsv",
+    ),
     Section(
         "work_order_submission",
         "Work Order Submission",
@@ -100,8 +107,16 @@ FIXED_SECTIONS = [
         "read_stats_parent",
         "Read Stats",
         fn=MDG_Run_Parser.POLYMERASE_STATS_FILE,
+        file_format="tsv",
     ),
-    Section("hifi_rs", "HiFi Read Stats", "read_stats_parent", "Read Stats", fn=MDG_Run_Parser.HIFI_STATS_FILE),
+    Section(
+        "hifi_rs",
+        "HiFi Read Stats",
+        "read_stats_parent",
+        "Read Stats",
+        fn=MDG_Run_Parser.HIFI_STATS_FILE,
+        file_format="tsv",
+    ),
 ]
 
 # Placement of fixed sections relative to each other

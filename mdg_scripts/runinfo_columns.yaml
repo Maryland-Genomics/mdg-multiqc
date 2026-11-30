@@ -41,12 +41,12 @@ sample_info:
     Library: _library_id
     Pool Name: library_pool.name
     Library Index: index_set.index_name
-    External ID: sample.specimen_external_id
-    Strain: strain
+    External ID: specimen.external_id
+    Strain: specimen.strain
     Library Type: library_type
     Size (bp): size
-    Species: species
-    Sample Name: sample.specimen_name
+    Species: specimen.species
+    Sample Name: specimen.specimen_name
     Library Index Type: index_set.index_type
     Library Index Sequence: [index_set.index1, index_set.index2]
     Premade Pool: library_pool.pre_made_pool
@@ -67,12 +67,12 @@ sample_info:
     Library: _library_id
     Pool Name: library_pool.name
     Library Index: index_set.index_name
-    External ID: sample.specimen_external_id
-    Strain: strain
+    External ID: specimen.external_id
+    Strain: specimen.strain
     Library Type: library_type
     Size (bp): size
-    Species: species
-    Sample Name: sample.specimen_name
+    Species: specimen.species
+    Sample Name: specimen.specimen_name
     Library Prep Kit: library_prep.library_prep_kit
     Requested SMRT Cells: specimen_work_order.requested_smrt_cells
     Control Projects: control_projects

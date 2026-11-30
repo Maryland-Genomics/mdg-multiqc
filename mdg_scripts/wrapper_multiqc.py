@@ -99,7 +99,7 @@ def copy_analysis_files(entries: list[tuple[Path, str]], analysis_dir: Path) -> 
         shutil.copy2(source, analysis_dir / dest_name)
 
 
-def run_multiqc(search_dirs: list[Path], config_file: Path, outdir: Path, project: str) -> None:
+def run_multiqc(search_dirs: list[Path], config_file: Path, outdir: Path, run_id: str, project: str) -> None:
     if shutil.which("multiqc") is None:
         raise FileNotFoundError("multiqc not found on PATH; activate the MultiQC environment first")
     if not config_file.is_file():
@@ -115,7 +115,7 @@ def run_multiqc(search_dirs: list[Path], config_file: Path, outdir: Path, projec
         "--outdir",
         str(outdir),
         "-n",
-        f"multiqc_{project}",
+        f"{run_id}_{project}_report",
         "--flat",
         "--export",
         "--force",
@@ -167,7 +167,7 @@ def main(args: argparse.Namespace) -> None:
         config_file = MultiQC_Config_Generator.generate_config(project, platform_name, parsed, outdir)
 
     if not args.nomultiqc:
-        run_multiqc(search_dirs, config_file, outdir, project)
+        run_multiqc(search_dirs, config_file, outdir, runinfo["run"]["run_id"]["value"], project)
 
 
 if __name__ == "__main__":
