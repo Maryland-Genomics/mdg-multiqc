@@ -475,7 +475,11 @@ class MultiqcModule(BaseMultiqcModule):
         """
 
         if self.info is None or self.info == "":
-            _cc_desc = ccdict.config.get("description")
+            # As in __init__: a subsection's own description belongs to its section, not the module
+            if "parent_name" in ccdict.config:
+                _cc_desc = ccdict.config.get("parent_description")
+            else:
+                _cc_desc = ccdict.config.get("description")
             if _cc_desc is not None:
                 self.info = str(_cc_desc)
         if self.extra is None or self.info == "":

@@ -16,7 +16,7 @@
 #
 # A field that does not exist in runinfo.json stops the script with an error naming the column.
 
-# Sequencing Info table: one row describing the run.
+# Run Setup table: one row describing the run.
 # Paths are relative to runinfo.json's "run" entry.
 sequencing_info:
   illumina:

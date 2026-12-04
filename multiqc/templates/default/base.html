@@ -68,15 +68,17 @@ http://multiqc.info
 
     workOrderInfoDict = {}
     sequencingResultsDict = {
-      "read_stats_parent": "Read Stats",
       "sequencing_plots": "Sequencing Plots"
     }
     mdgProcessingDict = {
-      "bcl2fastq": "bcl2fastq",
+      "demultiplexing": "Demultiplexing",
+      "trimming": "Trimming",
+      "mdg_qc": "QC"
+    }
+    // Nested in the QC section of Primary Analysis
+    qcDict = {
       "fastqc": "FastQC",
-      "cutadapt": "Cutadapt",
-      "trimmomatic": "Trimmomatic",
-      "megablast_qc_parent": "MegaBlast QC"
+      "megablast_qc_parent": "Top Hits"
     }
     secondaryAnalysisDict = {
       "cellranger": "Cell Ranger",
@@ -87,52 +89,45 @@ http://multiqc.info
     workOrderArray = []
     sequencingArray = []
     processingArray = []
+    qcArray = []
     analysisArray = []
 
     workOrderInfoNavSection = null //contains all modules in these sections
     sequencingResultsNavSection = null
     mdgProcessingNavSection = null
+    qcNavSection = null
     secondaryAnalysisNavSection = null
+
+    // Modules are matched to the dicts above by anchor. MultiQC numbers a repeated anchor
+    // (trimming-1, ...) when a report has more than one module shown under the same name.
+    const matchesKey = (anchor, key) => anchor == key || anchor.startsWith(key + "-")
+    const inDict = (dict, anchor) => Object.keys(dict).some(key => matchesKey(anchor, key))
+    const navAnchor = li => li.querySelector("a").getAttribute("href").slice(1)
 
     nav.querySelectorAll("li").forEach(li => {
       if (li.querySelector("a").textContent == "Work Order Information")
         workOrderInfoNavSection = li
       if (li.querySelector("a").textContent == "Sequencing Results")
         sequencingResultsNavSection = li
-      if (li.querySelector("a").textContent == "MDG Processing and QC")
+      if (li.querySelector("a").textContent == "Primary Analysis")
         mdgProcessingNavSection = li
       if (li.querySelector("a").textContent == "Secondary Analysis")
         secondaryAnalysisNavSection = li
+      if (navAnchor(li) == "mdg_qc")
+        qcNavSection = li
     })
 
-    // Get all MDG Processing and QC and Analysis nav modules
+    // Get all Primary Analysis and Secondary Analysis nav modules
     document.querySelectorAll(".mqc-nav > li").forEach(li => {
-      const asub = li.querySelector("a")
+      const anchor = navAnchor(li)
+      const inWorkOrderNav = inDict(workOrderInfoDict, anchor)
+      const inSequencingNav = inDict(sequencingResultsDict, anchor)
+      const inProcessingNav = inDict(mdgProcessingDict, anchor)
+      const inQcNav = inDict(qcDict, anchor)
+      const inAnalysisNav = inDict(secondaryAnalysisDict, anchor)
 
-      var inWorkOrderNav = false
-      var inSequencingNav = false
-      var inProcessingNav = false
-      var inAnalysisNav = false
-
-      for (const [key, value] of Object.entries(workOrderInfoDict)) {
-        inWorkOrderNav = asub.innerHTML.includes(value) ? true : inSequencingNav
-      }
-      for (const [key, value] of Object.entries(sequencingResultsDict)) {
-        inSequencingNav = asub.innerHTML.includes(value) ? true : inSequencingNav
-      }
-      for (const [key, value] of Object.entries(mdgProcessingDict)) {
-        inProcessingNav = asub.innerHTML.includes(value) ? true : inProcessingNav
-      }
-      for (const [key, value] of Object.entries(secondaryAnalysisDict)) {
-        inAnalysisNav = asub.innerHTML.includes(value) ? true : inAnalysisNav
-      }
-
-      if (inWorkOrderNav || inSequencingNav || inProcessingNav || inAnalysisNav) {
-        asub.textContent = "⠀" + asub.textContent // Add an indent
-        lisub = li.querySelector("ul").querySelectorAll("li")
-        lisub.forEach(x => {
-          x.querySelector("a").textContent = "⠀⠀" + x.querySelector("a").textContent
-        })
+      if (inWorkOrderNav || inSequencingNav || inProcessingNav || inQcNav || inAnalysisNav) {
+        li.classList.add("mdg-nav-module") // Indented under its MDG section by mdg_theme.css
 
         if (inWorkOrderNav) {
           workOrderArray.push(li)
@@ -146,6 +141,10 @@ http://multiqc.info
           processingArray.push(li)
           mdgProcessingNavSection.appendChild(li)
         }
+        if (inQcNav) {
+          qcArray.push(li)
+          qcNavSection.appendChild(li)
+        }
         if (inAnalysisNav) {
           analysisArray.push(li)
           secondaryAnalysisNavSection.appendChild(li)
@@ -155,24 +154,50 @@ http://multiqc.info
       }
     })
 
+    // The nav lists modules in report order; list these in their dict's order instead
+    function orderNav(navSection, dict, items) {
+      Object.keys(dict).forEach(key => {
+        items.filter(li => matchesKey(navAnchor(li), key)).forEach(li => navSection.appendChild(li))
+      })
+    }
+    orderNav(mdgProcessingNavSection, mdgProcessingDict, processingArray)
+    if (qcNavSection) orderNav(qcNavSection, qcDict, qcArray)
+
+    // Leave out the QC section when this report has none of its modules
+    if (qcNavSection && qcArray.length == 0) {
+      processingArray = processingArray.filter(li => li != qcNavSection)
+      qcNavSection.remove()
+      qcNavSection = null
+      document.getElementById("mqc-module-section-mdg_qc")?.remove()
+    }
+
     nav.querySelectorAll("ul").forEach(ul => {
       ul.style.display = "none" // hide all sublists by default
     })
 
-    // Reorder nav
-    nav.querySelectorAll("li").forEach(li => {
-      if (li.querySelector("a").textContent.includes("MegaBlast QC")) {
-        $(li).appendTo(mdgProcessingNavSection)
-      }
-      /*
-      if (li.querySelector("a").textContent.includes("Read Stats") && li.parentElement.tagName != "UL") {
-        $(li).insertAfter(sequencingResultsNavSection.querySelector("a"))
-      }
-      */
-    })
-
 
     MDGNavSections = [workOrderInfoNavSection, sequencingResultsNavSection, mdgProcessingNavSection, secondaryAnalysisNavSection]
+
+    // Nav items that open on click get a caret (styled in mdg_theme.css)
+    // Top hits entries are always hidden from the nav (see the MegaBlast code below), so they don't count
+    const navChildren = li => Array.from(li.querySelectorAll(":scope > ul > li, :scope > li"))
+      .filter(child => !child.querySelector("a").getAttribute("href").startsWith("#top_hits_"))
+    const expandableNavItems = [
+      ...MDGNavSections.filter(li => li != null).map(li => {
+        li.classList.add("mdg-nav-section")
+        return li
+      }),
+      ...workOrderArray, ...sequencingArray, ...processingArray, ...qcArray, ...analysisArray
+    ].filter(li => navChildren(li).length > 0)
+    expandableNavItems.forEach(li => li.classList.add("mdg-nav-expandable"))
+
+    // Point each caret down when its item's children are showing
+    function updateNavCarets() {
+      expandableNavItems.forEach(li => {
+        const open = Array.from(li.querySelectorAll(":scope > ul, :scope > li")).some(x => x.style.display == "block")
+        li.classList.toggle("mdg-nav-open", open)
+      })
+    }
 
     nav.querySelectorAll("li").forEach(li => {
       asub = li.querySelector("a")
@@ -184,6 +209,7 @@ http://multiqc.info
           alternateNavSections(workOrderArray)
           alternateNavSections(sequencingArray)
           alternateNavSections(processingArray)
+          alternateNavSections(qcArray)
           alternateNavSections(analysisArray)
         }
         // If li is a subsection, close all other subsections
@@ -196,9 +222,13 @@ http://multiqc.info
         else if (processingArray.includes(li)) {
           alternateNavSections(processingArray, li)
         }
+        else if (qcArray.includes(li)) {
+          alternateNavSections(qcArray, li)
+        }
         else if (analysisArray.includes(li)) {
           alternateNavSections(analysisArray, li)
         }
+        updateNavCarets()
       })
     })
 
@@ -250,8 +280,10 @@ http://multiqc.info
     try {
       // Hidden Top 50 hits for MDG Megablast Table
 
-      var megaBlastTable = document.getElementById("megablast_qc-plot_table").getElementsByTagName("tbody")[0];
-      var topHitsTables = Array.from(document.querySelectorAll(`[id^=${"mqc-section-wrapper-top_hits_"}]`))
+      const megaBlastTable = document.getElementById("megablast_qc-plot_table")
+      const numColumns = megaBlastTable.querySelector("thead tr").children.length
+      // The table is wider than the page and scrolls sideways in this container
+      const megaBlastScroller = megaBlastTable.closest(".table-responsive")
 
       // Hide all tophits nav bar boxes
       Array.from(document.getElementsByClassName("mqc-nav")[0].getElementsByTagName("li")).forEach(x => {
@@ -260,34 +292,51 @@ http://multiqc.info
         }
       })
 
-      // Hide all tophits tables
-      topHitsTables.forEach(x => {
-        x.style.display = "none"
+      // Each row's top hits section opens accordion style in a child row beneath it. Row "No." n
+      // has section top_hits_{n-1} (see MDG_Run_Parser), so this holds after the table is sorted.
+      const topHitsRows = []
+      Array.from(megaBlastTable.tBodies[0].rows).forEach(tr => {
+        const n = parseInt(tr.querySelector("th").textContent.trim())
+        const topHits = document.getElementById(`mqc-section-wrapper-top_hits_${n - 1}`)
+        if (!topHits) return
+        const detailRow = document.createElement("tr")
+        // tablesorter keeps child rows under their parent row when sorting
+        detailRow.className = "tablesorter-childRow mdg-tophits-row"
+        // The toolbox hides rows by sample group, so this hides along with its parent
+        detailRow.dataset.sampleGroup = tr.dataset.sampleGroup
+        const cell = document.createElement("td")
+        cell.colSpan = numColumns
+        cell.appendChild(topHits)
+        detailRow.appendChild(cell)
+        tr.after(detailRow)
+        tr.classList.add("mdg-tophits-parent")
+        topHitsRows.push([tr, detailRow])
+        setTopHitsOpen(tr, detailRow, false)
+        tr.addEventListener("click", () => setTopHitsOpen(tr, detailRow, detailRow.style.display == "none"))
       })
+      $(megaBlastTable).trigger("update")
 
-      Array.from(megaBlastTable.getElementsByTagName("tr")).forEach((tr, index) => {
-        tr.addEventListener("click", () => {
-          // Show or hide corresponding top hits table based on it's current state
-          if (topHitsTables[index].style.display == "none") {
-            topHitsTables[index].style.display = "block"
-          }
-          else {
-            topHitsTables[index].style.display = "none"
-          }
-        })
-        tr.addEventListener("mouseenter", () => {
-          // Display pointer cursor when hovering over megablast table
-          tr.style.cursor = "pointer"
-        })
-        tr.addEventListener("mouseleave", () => {
-          // Switch to auto cursor when moving off megablast table
-          tr.style.cursor = "auto"
+      function setTopHitsOpen(tr, detailRow, open) {
+        detailRow.style.display = open ? "table-row" : "none"
+        tr.classList.toggle("mdg-tophits-open", open)
+        if (open) fitTopHitsToView(detailRow)
+      }
+
+      // Keep an open top hits section within the visible part of the table, not its full width
+      function fitTopHitsToView(detailRow) {
+        const cell = detailRow.firstElementChild
+        const padding = parseFloat(getComputedStyle(cell).paddingLeft) + parseFloat(getComputedStyle(cell).paddingRight)
+        cell.firstElementChild.style.maxWidth = `${megaBlastScroller.clientWidth - padding}px`
+      }
+      window.addEventListener("resize", () => {
+        topHitsRows.forEach(([tr, detailRow]) => {
+          if (detailRow.style.display != "none") fitTopHitsToView(detailRow)
         })
       })
 
       // Add show all tophits button
-      var megaBlastTable = document.getElementById("mqc_violintable_wrapper_megablast_qc-plot_table")
-      var showText = megaBlastTable.querySelector(".mqc_table_numrows_text")
+      var megaBlastWrapper = document.getElementById("mqc_violintable_wrapper_megablast_qc-plot_table")
+      var showText = megaBlastWrapper.querySelector(".mqc_table_numrows_text")
       showTopHits = false
 
       showAllButton = document.createElement("button")
@@ -304,47 +353,29 @@ http://multiqc.info
       showAllButton.addEventListener("click", () => {
         showTopHits = !showTopHits
         showAllButton.innerHTML = showTopHits ? "Collapse Tophits" : "Expand Tophits"
-        showTopHitsDisplay = showTopHits ? "block" : "none"
-
-        topHitsTables.forEach(table => {
-          table.style.display = showTopHitsDisplay
-        })
+        topHitsRows.forEach(([tr, detailRow]) => setTopHitsOpen(tr, detailRow, showTopHits))
       })
     }
     catch (error){
       console.log(error)
     }
 
-    // Reorder report content
+    // Reorder report content: Primary Analysis modules go in dict order before Secondary Analysis,
+    // and the QC modules go inside the QC section, so they show and hide with it
     parent = document.getElementsByClassName("p-4 pe-5")[0]
     content = document.getElementsByClassName("mqc-module-section")
+    const moduleAnchor = div => div.getAttribute("id").replace("mqc-module-section-", "")
+    const moduleDivs = dict => Object.keys(dict)
+      .flatMap(key => Array.from(content).filter(div => matchesKey(moduleAnchor(div), key)))
 
-    analysisReportSection = null
-    megaBlastReportSection = null
-
-    Array.from(content).forEach(div => { //Find the Secondary Analysis section and megablast section
-      if (div.getAttribute("id").includes("secondary_analysis"))
-        analysisReportSection = div
-      if (div.getAttribute("id").includes("megablast_qc"))
-        megaBlastReportSection = div
-    })
-
-    for (const [key, value] of Object.entries(mdgProcessingDict)) {
-      Array.from(content).forEach(div => {
-        if (div.getAttribute("id").includes(key)) {
-          parent.insertBefore(div, analysisReportSection) //reorder analysis section
-        }
+    analysisReportSection = document.getElementById("mqc-module-section-secondary_analysis")
+    moduleDivs(mdgProcessingDict).forEach(div => parent.insertBefore(div, analysisReportSection))
+    qcMDG = document.getElementById("mqc-module-section-mdg_qc")
+    if (qcMDG) {
+      moduleDivs(qcDict).forEach(div => {
+        div.classList.add("mdg-nested-module") // Indented under QC by mdg_theme.css
+        qcMDG.appendChild(div)
       })
-    }
-
-    if (megaBlastReportSection != null) {
-      for (const [key, value] of Object.entries(mdgProcessingDict)) {
-        Array.from(content).forEach(div => {
-          if (div.getAttribute("id").includes(key)) {
-            parent.insertBefore(div, megaBlastReportSection) //reorder megablast section
-          }
-        })
-      }
     }
 
 
@@ -359,20 +390,13 @@ http://multiqc.info
     workOrderSections = setUpSections(workOrderInfoDict)
     sequencingSections = setUpSections(sequencingResultsDict)
     processingSections = setUpSections(mdgProcessingDict)
+    qcSections = setUpSections(qcDict)
     analysisSections = setUpSections(secondaryAnalysisDict)
 
-    MDGSections = [workOrderSections, sequencingSections, processingSections, analysisSections]
+    MDGSections = [workOrderSections, sequencingSections, processingSections, qcSections, analysisSections]
 
     function setUpSections(dict) {
-      sections = []
-      for (const [key, value] of Object.entries(dict)) {
-        moduleSections.forEach(div => {
-          if (div.getAttribute("id").includes(key)) {
-            sections.push(div)
-          }
-        })
-      }
-      return sections
+      return Object.keys(dict).flatMap(key => moduleSections.filter(div => matchesKey(moduleAnchor(div), key)))
     }
 
     // Swap out subsection headers for h7
@@ -386,6 +410,7 @@ http://multiqc.info
     replaceHeaders(workOrderSections)
     replaceHeaders(sequencingSections)
     replaceHeaders(processingSections)
+    replaceHeaders(qcSections)
     replaceHeaders(analysisSections)
 
     function replaceHeaders(sections) {
@@ -424,9 +449,10 @@ http://multiqc.info
       header.addEventListener("click", () => {
         if (header.textContent.includes("Work Order Information")) alternateSubModules(workOrderSections, workOrderMDG)
         else if (header.textContent.includes("Sequencing Results")) alternateSubModules(sequencingSections, sequencingResultsMDG)
-        else if (header.textContent.includes("MDG Processing and QC")) alternateSubModules(processingSections, processsingMDG)
+        else if (header.textContent.includes("Primary Analysis")) alternateSubModules(processingSections, processsingMDG)
         else if (header.textContent.includes("Secondary Analysis")) alternateSubModules(analysisSections, analysisMDG)
         else if (header.textContent.includes("Software Versions and Citations")) alternateSoftwareVersionsTable()
+        updateHeaderCarets()
 
         function alternateSubModules(sections, mdgSection) {
           sections.forEach(section => {
@@ -469,19 +495,26 @@ http://multiqc.info
     moduleHeaders.forEach(header => {
       header.addEventListener("click", () => {
         id = header.getAttribute("id")
+        // QC opens and closes the modules nested in it, which keep their own open charts
+        if (id == "mdg_qc") {
+          const show = qcSections.every(section => section.style.display == "none")
+          qcSections.forEach(section => section.style.display = show ? "block" : "none")
+          updateHeaderCarets()
+          return
+        }
         section = document.getElementById("mqc-module-section-" + id)
         internal = Array.from(section.querySelectorAll("[class^=mqc-section ]"))
         internal.forEach(chart => {
+          // Top hits tables open and close with their MegaBlast table row instead
+          if (chart.hasAttribute("id") && chart.getAttribute("id").includes("top_hits")) return
           if (chart.style.display == "none") {
             chart.style.display = "block"
-            if (chart.hasAttribute("id") && chart.getAttribute("id").includes("top_hits")) { // never show top hits tables
-              chart.style.display = "none"
-            }
           }
           else {
             chart.style.display = "none"
           }
         })
+        updateHeaderCarets()
       })
       header.addEventListener("mouseenter", () => {
         // Display pointer cursor when hovering over header
@@ -493,7 +526,43 @@ http://multiqc.info
       })
     })
 
+    // Headers that collapse on click get a caret (styled in mdg_theme.css), pointing right while
+    // collapsed. Each maps to the elements whose visibility shows whether it is expanded.
+    const shownWhenExpanded = new Map()
+    const mdgHeaderSections = {
+      "Work Order Information": [workOrderMDG, workOrderSections],
+      "Sequencing Results": [sequencingResultsMDG, sequencingSections],
+      "Primary Analysis": [processsingMDG, processingSections],
+      "Secondary Analysis": [analysisMDG, analysisSections],
+    }
+    mdgHeaders.forEach(header => {
+      const name = Object.keys(mdgHeaderSections).find(name => header.textContent.includes(name))
+      if (name) {
+        const [mdgSection, submodules] = mdgHeaderSections[name]
+        shownWhenExpanded.set(header, () => [...mdgSection.querySelectorAll("[class^=mqc-section ]"), ...submodules])
+      }
+      else if (header.textContent.includes("Software Versions and Citations")) {
+        shownWhenExpanded.set(header, () => [document.getElementById("mqc-section-wrapper-multiqc_software_versions-section-1")])
+      }
+    })
+    moduleHeaders.forEach(header => {
+      const section = document.getElementById("mqc-module-section-" + header.getAttribute("id"))
+      shownWhenExpanded.set(header, () => Array.from(section.querySelectorAll("[class^=mqc-section ]"))
+        .filter(chart => !(chart.getAttribute("id") || "").includes("top_hits")))
+    })
+    const qcHeader = moduleHeaders.find(header => header.getAttribute("id") == "mdg_qc")
+    if (qcHeader) shownWhenExpanded.set(qcHeader, () => qcSections)
+    shownWhenExpanded.forEach((elements, header) => header.classList.add("mdg-collapsible"))
+
+    function updateHeaderCarets() {
+      shownWhenExpanded.forEach((elements, header) => {
+        const expanded = elements().some(x => x != null && x.style.display != "none")
+        header.classList.toggle("mdg-collapsed", !expanded)
+      })
+    }
+
     collapseButton = document.getElementById("collapse_sections")
+    collapseButton.addEventListener("click", () => setTimeout(updateHeaderCarets))
     collapsed = false
 
     // Collapse all sections button
@@ -515,16 +584,95 @@ http://multiqc.info
 
         mqcSections = Array.from(x.querySelectorAll("[class^=mqc-section ]"))
         mqcSections.forEach(y => {
+          // Top hits tables open and close with their MegaBlast table row instead
+          if (y.hasAttribute("id") && y.getAttribute("id").includes("top_hits")) return
           y.style.display = displayState
-          if (y.hasAttribute("id") && y.getAttribute("id").includes("top_hits")) {
-            y.style.display = "none"
-          }
         })
 
-        if (processingSections.includes(x) || analysisSections.includes(x) || sequencingSections.includes(x) || workOrderSections.includes(x)) {
+        if ([processingSections, qcSections, analysisSections, sequencingSections, workOrderSections].some(sections => sections.includes(x))) {
           x.style.display = displayState
         }
       })
+    })
+
+    // Sequencing plots: shown as a grid of thumbnails, one row per lane or cell, that open
+    // full size in a lightbox when clicked
+    sequencingSections.filter(div => matchesKey(moduleAnchor(div), "sequencing_plots")).forEach(module => {
+      const plots = Array.from(module.querySelectorAll(".mqc-section")).filter(s => s.querySelector(".mqc-custom-content-image img"))
+      if (plots.length == 0) return
+      const grid = document.createElement("div")
+      grid.className = "mdg-plot-grid"
+      let lastGroup = null
+      plots.forEach(plot => {
+        const title = plot.querySelector("h3")
+        // Titles end with the lane or cell, e.g. "Q Heat Map (Lane 1)"; it labels the row instead
+        const match = title.textContent.trim().match(/^(.*?)\s*\(([^()]+)\)$/)
+        const group = match ? match[2] : null
+        if (group != lastGroup && group != null) {
+          // Its class starts with "mqc-section", so the collapse code above shows and hides it with the plots
+          const label = document.createElement("div")
+          label.className = "mqc-section-mdg-plot-label"
+          label.textContent = group
+          grid.appendChild(label)
+        }
+        lastGroup = group
+        const img = plot.querySelector(".mqc-custom-content-image img")
+        img.dataset.fullTitle = title.textContent.trim()
+        if (match) title.textContent = match[1]
+        img.addEventListener("click", () => openPlotLightbox(img))
+        plot.classList.add("mdg-plot-thumb")
+        grid.appendChild(plot)
+      })
+      module.appendChild(grid)
+    })
+
+    const plotLightbox = document.createElement("div")
+    plotLightbox.className = "mdg-plot-lightbox"
+    plotLightbox.style.display = "none"
+    plotLightbox.innerHTML = `
+      <button type="button" class="mdg-plot-lightbox-close" aria-label="Close">&times;</button>
+      <button type="button" class="mdg-plot-lightbox-prev" aria-label="Previous plot">&#8249;</button>
+      <figure>
+        <img alt="">
+        <figcaption></figcaption>
+      </figure>
+      <button type="button" class="mdg-plot-lightbox-next" aria-label="Next plot">&#8250;</button>`
+    document.body.appendChild(plotLightbox)
+    const lightboxImg = plotLightbox.querySelector("img")
+    let lightboxPlots = []
+    let lightboxIndex = 0
+
+    function openPlotLightbox(img) {
+      lightboxPlots = Array.from(document.querySelectorAll(".mdg-plot-thumb .mqc-custom-content-image img"))
+      showLightboxPlot(lightboxPlots.indexOf(img))
+      plotLightbox.style.display = "flex"
+      document.body.style.overflow = "hidden"
+    }
+
+    function showLightboxPlot(index) {
+      lightboxIndex = (index + lightboxPlots.length) % lightboxPlots.length
+      const img = lightboxPlots[lightboxIndex]
+      lightboxImg.src = img.src
+      lightboxImg.alt = img.dataset.fullTitle
+      plotLightbox.querySelector("figcaption").textContent = `${img.dataset.fullTitle} (${lightboxIndex + 1} of ${lightboxPlots.length})`
+    }
+
+    function closePlotLightbox() {
+      plotLightbox.style.display = "none"
+      document.body.style.overflow = ""
+    }
+
+    plotLightbox.addEventListener("click", event => {
+      if (event.target.closest(".mdg-plot-lightbox-prev")) showLightboxPlot(lightboxIndex - 1)
+      else if (event.target.closest(".mdg-plot-lightbox-next")) showLightboxPlot(lightboxIndex + 1)
+      // Clicking anywhere but the image or the arrows closes it
+      else if (event.target != lightboxImg) closePlotLightbox()
+    })
+    document.addEventListener("keydown", event => {
+      if (plotLightbox.style.display == "none") return
+      if (event.key == "Escape") closePlotLightbox()
+      else if (event.key == "ArrowLeft") showLightboxPlot(lightboxIndex - 1)
+      else if (event.key == "ArrowRight") showLightboxPlot(lightboxIndex + 1)
     })
 
     // hide all empty mdg sections

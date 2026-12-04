@@ -37,7 +37,7 @@ was generated and the button that launches the welcome tour.
 <div class="swoop_banner">{{ include_file('assets/img/md-swoop.svg') }}</div>
 
 {% if config.title is not none or config.subtitle is not none %}
-  <h1>
+  <h1 id="report_title">
     {{ config.title if config.title is not none }}
     {{ '<br>' if config.title is not none and config.subtitle is not none }}
     {{ '<small>'+config.subtitle+'</small>' if config.subtitle is not none }}

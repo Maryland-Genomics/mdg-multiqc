@@ -1,3 +1,4 @@
+import copy
 import importlib.metadata
 import logging
 import re
@@ -15,6 +16,10 @@ log = logging.getLogger(__name__)
 
 # MultiQC reads at most this many bytes of a log file, and lines of an Iso-Seq cluster CSV
 LARGE_FILE_LIMIT = 50_000_000_000
+
+# Seconds MultiQC may spend saving the *_plots/ images (wrapper_multiqc runs it with --export).
+# Projects with many samples have a Top Hits table image per sample, more than the default 60s allows.
+EXPORT_PLOTS_TIMEOUT = 600
 
 # Shown after the MultiQC version, as "{version}/cite{citation}"
 MULTIQC_CITATION = (
@@ -38,6 +43,11 @@ class Section:
     title: str
     parent_id: str | None = None
     parent_name: str | None = None
+    # Shown under the parent's header
+    parent_description: str | None = None
+    # Shown under the section's own header. Needs parent_name, or MultiQC may also show it under
+    # the parent's header.
+    description: str | None = None
     # File name pattern MultiQC finds the section's data with; heading sections have none
     fn: str | None = None
     file_format: str | None = None
@@ -55,16 +65,22 @@ class Section:
             entry["parent_id"] = self.parent_id
         if self.parent_name:
             entry["parent_name"] = self.parent_name
+        if self.parent_description:
+            entry["parent_description"] = self.parent_description
+        if self.description:
+            entry["description"] = self.description
         return entry
 
 
 FIXED_SECTIONS = [
-    Section("mdg_processing_and_qc", "MDG Processing and QC"),
+    Section("mdg_processing_and_qc", "Primary Analysis"),
+    # Groups the QC modules under Primary Analysis (base.html nests them)
+    Section("mdg_qc", "QC"),
     Section("secondary_analysis", "Secondary Analysis"),
     Section("sequencing_results", "Sequencing Results"),
     Section(
         "sequencing_info",
-        "Sequencing Info",
+        "Run Setup",
         "sequencing_results",
         "Sequencing Results",
         fn=MDG_Run_Parser.SEQUENCING_INFO_FILE,
@@ -85,18 +101,26 @@ FIXED_SECTIONS = [
         fn=MDG_Run_Parser.SAMPLE_INFO_FILE,
         file_format="tsv",
     ),
-    Section("read_stats", "Read Stats", "sequencing_results", fn=MDG_Run_Parser.ILLUMINA_READ_STATS_FILE),
+    Section(
+        "read_stats",
+        "Read Stats",
+        "sequencing_results",
+        "Sequencing Results",
+        description="Raw and trim read data included.",
+        fn=MDG_Run_Parser.ILLUMINA_READ_STATS_FILE,
+    ),
     Section(
         "megablast_qc",
-        "MegaBlast QC",
+        "Top Hits",
         "megablast_qc_parent",
-        "MegaBlast QC",
+        "Top Hits",
+        parent_description="Click a row to view that sample's full QC results.",
         fn=MDG_Run_Parser.ALL_TOPHITS_FILE,
         file_format="tsv",
     ),
     Section(
         "work_order_submission",
-        "Work Order Submission",
+        "Submission Details",
         "work_order_info",
         fn=MDG_Run_Parser.WORK_ORDER_FILE,
         file_format="tsv",
@@ -104,16 +128,16 @@ FIXED_SECTIONS = [
     Section(
         "polymerase_rs",
         "Polymerase Read Stats",
-        "read_stats_parent",
-        "Read Stats",
+        "sequencing_results",
+        "Sequencing Results",
         fn=MDG_Run_Parser.POLYMERASE_STATS_FILE,
         file_format="tsv",
     ),
     Section(
         "hifi_rs",
         "HiFi Read Stats",
-        "read_stats_parent",
-        "Read Stats",
+        "sequencing_results",
+        "Sequencing Results",
         fn=MDG_Run_Parser.HIFI_STATS_FILE,
         file_format="tsv",
     ),
@@ -123,10 +147,43 @@ FIXED_SECTIONS = [
 FIXED_SECTION_ORDER = {
     "work_order_submission": {"before": "sample_info"},
     "sample_info": {"after": "work_order_submission"},
-    "read_stats": {"before": "sequencing_info"},
-    "sequencing_info": {"after": "read_stats"},
-    "flow_cell_metrics": {"after": "sequencing_info"},
-    "polymerase_rs": {"before": "hifi_rs"},
+    # Sequencing Results: Run Setup, then Flow Cell Metrics (Illumina), then the read stats tables
+    "sequencing_info": {"order": 10},
+    "flow_cell_metrics": {"order": 20},
+    "read_stats": {"order": 30},
+    "polymerase_rs": {"order": 30},
+    "hifi_rs": {"order": 40},
+}
+
+# The MultiQC modules that report Illumina demultiplexing and read trimming. Each is shown under a
+# tool-neutral name and anchor, so switching tools (e.g. to bclconvert) only means changing the
+# module name here and the plot IDs below; base.html finds the modules by these names and anchors.
+DEMULTIPLEXING_MODULE = "bcl2fastq"
+DEMULTIPLEXING_DISPLAY = {
+    "name": "Demultiplexing",
+    "anchor": "demultiplexing",
+    "info": "Demultiplexes data and converts BCL files to FASTQ files for downstream analysis.",
+    "href": [],
+}
+# If a report has more than one of these, MultiQC numbers the later anchors (trimming-1, ...)
+TRIMMING_MODULES = ["cutadapt", "trimmomatic"]
+TRIMMING_DISPLAY = {
+    "name": "Trimming",
+    "anchor": "trimming",
+    "info": "Trims adapters and low quality bases from the reads.",
+    "href": [],
+    "doi": [],
+}
+# Plot and table titles that name the tool, by plot ID
+TOOL_NEUTRAL_PLOT_TITLES = {
+    "bcl2fastq_lane_counts": {"title": "Demultiplexing: Clusters by lane"},
+    "bcl2fastq_sample_counts": {"title": "Demultiplexing: Clusters by sample"},
+    "bcl2fastq-lane-stats-table": {"title": "Demultiplexing Lane Statistics"},
+    "trimmomatic_plot": {"title": "Trimming: Surviving Reads"},
+    "cutadapt_filtered_reads_plot": {"title": "Trimming: Filtered Reads"},
+    "cutadapt_trimmed_sequences_plot_default": {"title": "Trimming: Lengths of Trimmed Sequences"},
+    "cutadapt_trimmed_sequences_plot_5": {"title": "Trimming: Lengths of Trimmed Sequences (5' end)"},
+    "cutadapt_trimmed_sequences_plot_3": {"title": "Trimming: Lengths of Trimmed Sequences (3' end)"},
 }
 
 
@@ -146,7 +203,7 @@ def generate_config(project: str, platform_name: str, parsed: ParseResult, outdi
         *get_plot_sections(parsed.plots),
     ]
     config_data = {
-        "title": f"{platform.display_name} Run Report",
+        "title": f"MDG {platform.display_name} Run Report",
         "max_table_rows": 2000,
         "log_filesize_limit": LARGE_FILE_LIMIT,
         "show_analysis_paths": False,
@@ -156,6 +213,8 @@ def generate_config(project: str, platform_name: str, parsed: ParseResult, outdi
         "template_dark_mode": False,
         "custom_favicon": "assets/md-genomics-2.png",
         "ignore_images": False,
+        "export_plot_formats": ["png"],
+        "export_plots_timeout": EXPORT_PLOTS_TIMEOUT,
         "thousandsSep_format": ",",
         "table_cond_formatting_rules": {
             "all_columns": {
@@ -172,15 +231,29 @@ def generate_config(project: str, platform_name: str, parsed: ParseResult, outdi
             "order": [
                 "work_order_info",
                 "sequencing_results",
-                "read_stats_parent",
                 "sequencing_plots",
                 "mdg_processing_and_qc",
+                "mdg_qc",
                 "megablast_qc_parent",
                 "secondary_analysis",
             ]
         },
-        "module_order": ["bcl2fastq", "fastqc", "cutadapt", "trimmomatic", "cellranger", "spaceranger", "isoseq"],
-        "remove_sections": ["undetermined_by_lane", "fastqc_per_base_sequence_content"],
+        "module_order": [
+            {DEMULTIPLEXING_MODULE: DEMULTIPLEXING_DISPLAY},
+            "fastqc",
+            # Separate copies: MultiQC renumbers a repeated anchor in place, and a shared dict
+            # would be written as one YAML alias
+            *({module: copy.deepcopy(TRIMMING_DISPLAY)} for module in TRIMMING_MODULES),
+            "cellranger",
+            "spaceranger",
+            "isoseq",
+        ],
+        "custom_plot_config": TOOL_NEUTRAL_PLOT_TITLES,
+        # The custom anchor is prefixed to the demultiplexing module's section anchors
+        "remove_sections": [
+            f"{DEMULTIPLEXING_DISPLAY['anchor']}_undetermined_by_lane",
+            "fastqc_per_base_sequence_content",
+        ],
         "software_versions": get_software_versions(platform, parsed),
     }
     config_path = get_config_path(outdir, project)

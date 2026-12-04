@@ -258,7 +258,7 @@ def reset_dir(directory: Path) -> None:
 
 def write_sequencing_info(runinfo: Runinfo, platform: Platform, data_dir: Path, columns: dict[str, Any]) -> None:
     """
-    Writes the Sequencing Info table: one row describing the run, with the columns defined in
+    Writes the Run Setup table: one row describing the run, with the columns defined in
     runinfo_columns.yaml (paths relative to runinfo.json's "run" entry)
     """
     context = {"_platform": platform.display_name}
