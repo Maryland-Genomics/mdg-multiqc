@@ -1,5 +1,6 @@
 import argparse
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,11 @@ import MultiQC_Config_Generator
 from MDG_Run_Parser import PLATFORMS, Runinfo
 
 log = logging.getLogger("wrapper_multiqc")
+
+# Finished reports are copied here, under a folder named after the run ID, and served from QA_URL
+QA_DIR = Path("/local/sequence/illumina/processing/QA")
+QA_URL = "http://gedren.igs.umaryland.edu/illumina/QA"
+JIRA_LINK_SCRIPT = Path("/autofs/projects-t2/grc/llm/src/jira_append_description_link.py")
 
 
 def get_args() -> argparse.Namespace:
@@ -40,6 +46,13 @@ def get_args() -> argparse.Namespace:
         "-nr", "--noregen", action="store_true", help="Don't regenerate parsed files and MultiQC config"
     )
     parser.add_argument("-nm", "--nomultiqc", action="store_true", help="Don't run MultiQC")
+    parser.add_argument(
+        "-j",
+        "--jira",
+        action="store_true",
+        help="After the report is published, add a link to it to the end of the description of the Jira "
+        "issue named in PA_Logs/jira.info (skipped if the link is already there)",
+    )
     parser.add_argument("--debug", action="store_true", help="Show the full traceback when the script fails")
     return parser.parse_args()
 
@@ -99,7 +112,8 @@ def copy_analysis_files(entries: list[tuple[Path, str]], analysis_dir: Path) -> 
         shutil.copy2(source, analysis_dir / dest_name)
 
 
-def run_multiqc(search_dirs: list[Path], config_file: Path, outdir: Path, run_id: str, project: str) -> None:
+def run_multiqc(search_dirs: list[Path], config_file: Path, outdir: Path, run_id: str, project: str) -> Path:
+    """Run MultiQC and return the path of the HTML report it wrote."""
     if shutil.which("multiqc") is None:
         raise FileNotFoundError("multiqc not found on PATH; activate the MultiQC environment first")
     if not config_file.is_file():
@@ -107,6 +121,7 @@ def run_multiqc(search_dirs: list[Path], config_file: Path, outdir: Path, run_id
     missing = [str(d) for d in search_dirs if not d.is_dir()]
     if missing:
         raise FileNotFoundError(f"MultiQC input folders not found (run without --noregen?): {', '.join(missing)}")
+    report_name = f"{run_id}_{project}_report"
     cmd = [
         "multiqc",
         *(str(d) for d in search_dirs),
@@ -115,11 +130,46 @@ def run_multiqc(search_dirs: list[Path], config_file: Path, outdir: Path, run_id
         "--outdir",
         str(outdir),
         "-n",
-        f"{run_id}_{project}_report",
+        report_name,
         "--flat",
         "--export",
         "--force",
     ]
+    log.info("Running: %s", " ".join(cmd))
+    subprocess.run(cmd, check=True)
+    report = outdir / f"{report_name}.html"
+    if not report.is_file():
+        raise FileNotFoundError(f"MultiQC finished but the report was not found: {report}")
+    return report
+
+
+def publish_report(report: Path, run_id: str) -> str:
+    """Copy the report to the web-served QA folder for the run and return its URL."""
+    if not QA_DIR.is_dir():
+        raise FileNotFoundError(f"QA folder not found: {QA_DIR}")
+    run_qa_dir = QA_DIR / run_id
+    run_qa_dir.mkdir(exist_ok=True)
+    log.info("Copying %s -> %s", report, run_qa_dir / report.name)
+    shutil.copy2(report, run_qa_dir / report.name)
+    return f"{QA_URL}/{run_id}/{report.name}"
+
+
+def read_jira_issue(run_path: Path) -> str:
+    """Return the Jira issue key stored in the run's PA_Logs/jira.info."""
+    jira_file = run_path / "PA_Logs" / "jira.info"
+    if not jira_file.is_file():
+        raise FileNotFoundError(f"Jira info file not found: {jira_file}")
+    issue = jira_file.read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"[A-Z][A-Z0-9]+-\d+", issue):
+        raise ValueError(f"{jira_file} must contain only a Jira issue key like GRC-1234, found: {issue!r}")
+    return issue
+
+
+def add_jira_link(issue: str, url: str, label: str) -> None:
+    """Append the report link to the Jira issue description (the helper skips it if already there)."""
+    if not JIRA_LINK_SCRIPT.is_file():
+        raise FileNotFoundError(f"Jira helper script not found: {JIRA_LINK_SCRIPT}")
+    cmd = [str(JIRA_LINK_SCRIPT), "--issue", issue, "--url", url, "--label", label]
     log.info("Running: %s", " ".join(cmd))
     subprocess.run(cmd, check=True)
 
@@ -130,6 +180,12 @@ def main(args: argparse.Namespace) -> None:
 
     if not run_path.is_dir():
         raise NotADirectoryError(run_path)
+    # Read the issue key up front so a missing or bad jira.info fails before any work is done
+    jira_issue = None
+    if args.jira:
+        if args.nomultiqc:
+            raise ValueError("--jira needs a report to link to, so it can't be used with --nomultiqc")
+        jira_issue = read_jira_issue(run_path)
 
     runinfo = MDG_Run_Parser.load_runinfo(run_path)
     check_project(runinfo, project)
@@ -167,7 +223,12 @@ def main(args: argparse.Namespace) -> None:
         config_file = MultiQC_Config_Generator.generate_config(project, platform_name, parsed, outdir)
 
     if not args.nomultiqc:
-        run_multiqc(search_dirs, config_file, outdir, runinfo["run"]["run_id"]["value"], project)
+        run_id = runinfo["run"]["run_id"]["value"]
+        report = run_multiqc(search_dirs, config_file, outdir, run_id, project)
+        url = publish_report(report, run_id)
+        log.info("Report available at %s", url)
+        if jira_issue:
+            add_jira_link(jira_issue, url, report.name)
 
 
 if __name__ == "__main__":

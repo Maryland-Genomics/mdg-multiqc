@@ -221,36 +221,36 @@
     font-size: 2.5rem;
 }
 
-/* Report title (e.g. "MDG Illumina Run Report") and section headers at 90% of MultiQC's sizes; body text is unchanged.
+/* Report title (e.g. "MDG Illumina Run Report") and section headers at 80% of MultiQC's sizes; body text is unchanged.
    Below 1200px wide MultiQC scales headings with the window, so these do too.
    :where() keeps these as weak as MultiQC's own rules, so more specific ones (e.g. plot
    thumbnail titles) still win. */
 #report_title {
-    font-size: calc(0.9 * (1.3375rem + 1.05vw));
+    font-size: calc(0.8 * (1.3375rem + 1.05vw));
 }
 
 :where(.mainpage) :is(h2, h7) {
-    font-size: calc(0.9 * (1.295rem + 0.54vw));
+    font-size: calc(0.8 * (1.295rem + 0.54vw));
 }
 
 :where(.mainpage) h3 {
-    font-size: calc(0.9 * (1.27375rem + 0.285vw));
+    font-size: calc(0.8 * (1.27375rem + 0.285vw));
 }
 
 @media (min-width: 1200px) {
     #report_title {
-        font-size: 1.9125rem;
+        font-size: 1.7rem;
     }
 
     :where(.mainpage) h2 {
-        font-size: 1.53rem;
+        font-size: 1.36rem;
     }
 
     :where(.mainpage) h7 {
-        font-size: 1.395rem;
+        font-size: 1.24rem;
     }
 
     :where(.mainpage) h3 {
-        font-size: 1.34rem;
+        font-size: 1.19rem;
     }
 }
