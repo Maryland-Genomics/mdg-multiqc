@@ -204,6 +204,7 @@ def generate_config(project: str, platform_name: str, parsed: ParseResult, outdi
     ]
     config_data = {
         "title": f"MDG {platform.display_name} Run Report",
+        "subtitle": f"MDG Project ID: {project}",
         "max_table_rows": 2000,
         "log_filesize_limit": LARGE_FILE_LIMIT,
         "show_analysis_paths": False,

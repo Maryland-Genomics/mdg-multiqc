@@ -5,6 +5,7 @@ multiqc_data*/
 multiqc_plots*/
 *multiqc_report_data/
 *multiqc_report_plots/
+tests
 
 # CI tooling
 .ruff_cache

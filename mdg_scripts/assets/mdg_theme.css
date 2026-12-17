@@ -16,6 +16,15 @@
     --bs-tertiary-bg: #2c2a29;
 }
 
+/* --bs-body-color is light for the dark nav, which made text in form fields
+   (such as the table scatter plot's column dropdowns) light on light. Bootstrap sets
+   the colour again on focus, which a dropdown keeps after an option is picked */
+.form-control,
+.form-control:focus,
+.form-select {
+    color: #2c2a29;
+}
+
 /* Side nav: indent subsections under their MDG section (set up by the script in base.html) */
 .side-nav .mqc-nav .mdg-nav-section > ul > li > a.nav-l2,
 .side-nav .mqc-nav .mdg-nav-module > a.nav-l1 {
@@ -106,6 +115,10 @@
 .mdg-tophits-row > td {
     padding: 0.5rem 1rem 1rem 2rem;
     white-space: normal;
+    /* The MegaBlast table's header floats down as its box scrolls (tables.js); an open row covers it */
+    position: relative;
+    z-index: 1;
+    background-color: var(--bs-body-bg);
 }
 
 /* Stays in view while the wide MegaBlast table is scrolled sideways; width is set by base.html */

@@ -85,9 +85,11 @@ $(function () {
 
     // Make table headers fixed when table body scrolls (use CSS transforms)
     // http://stackoverflow.com/a/25902860/713980
+    // Only this table's own header: a table nested inside a row keeps its header in place
     $(".mqc-table-responsive").scroll(function () {
       $(this)
-        .find("thead")
+        .children("table")
+        .children("thead")
         .css("transform", "translate(0," + $(this).scrollTop() + "px)");
     });
 

@@ -15,9 +15,9 @@ from MDG_Run_Parser import PLATFORMS, Runinfo
 
 log = logging.getLogger("wrapper_multiqc")
 
-# Finished reports are copied here, under a folder named after the run ID, and served from QA_URL
-QA_DIR = Path("/local/sequence/illumina/processing/QA")
-QA_URL = "http://gedren.igs.umaryland.edu/illumina/QA"
+# Finished reports are copied into REPORTS_DIR, which the web server serves at REPORTS_URL
+REPORTS_DIR = Path("/local/sequence/illumina/processing/QA/mdg_reports")
+REPORTS_URL = "http://gedren.igs.umaryland.edu/illumina/QA/mdg_reports"
 JIRA_LINK_SCRIPT = Path("/autofs/projects-t2/grc/llm/src/jira_append_description_link.py")
 
 
@@ -143,15 +143,13 @@ def run_multiqc(search_dirs: list[Path], config_file: Path, outdir: Path, run_id
     return report
 
 
-def publish_report(report: Path, run_id: str) -> str:
-    """Copy the report to the web-served QA folder for the run and return its URL."""
-    if not QA_DIR.is_dir():
-        raise FileNotFoundError(f"QA folder not found: {QA_DIR}")
-    run_qa_dir = QA_DIR / run_id
-    run_qa_dir.mkdir(exist_ok=True)
-    log.info("Copying %s -> %s", report, run_qa_dir / report.name)
-    shutil.copy2(report, run_qa_dir / report.name)
-    return f"{QA_URL}/{run_id}/{report.name}"
+def publish_report(report: Path) -> str:
+    """Copy the report to the web-served reports folder and return its URL."""
+    if not REPORTS_DIR.is_dir():
+        raise FileNotFoundError(f"Reports folder not found: {REPORTS_DIR}")
+    log.info("Copying %s -> %s", report, REPORTS_DIR / report.name)
+    shutil.copy2(report, REPORTS_DIR / report.name)
+    return f"{REPORTS_URL}/{report.name}"
 
 
 def read_jira_issue(run_path: Path) -> str:
@@ -225,7 +223,7 @@ def main(args: argparse.Namespace) -> None:
     if not args.nomultiqc:
         run_id = runinfo["run"]["run_id"]["value"]
         report = run_multiqc(search_dirs, config_file, outdir, run_id, project)
-        url = publish_report(report, run_id)
+        url = publish_report(report)
         log.info("Report available at %s", url)
         if jira_issue:
             add_jira_link(jira_issue, url, report.name)
